@@ -342,6 +342,35 @@
 
   td.child-indent { padding-left: 32px; }
 
+  /* ===== 延期飘红（视觉提示，不改数据） ===== */
+  tr.overdue td.cell-date.end-date {
+    color: var(--status-delay);
+    font-weight: 600;
+  }
+  tr.overdue td.cell-task::after {
+    content: ' ● 已过期';
+    color: var(--status-delay);
+    font-size: 10.5px;
+    font-weight: 600;
+    margin-left: 6px;
+    vertical-align: middle;
+  }
+  .kanban-card.overdue {
+    border-left-color: var(--status-delay) !important;
+  }
+  .kanban-card.overdue .kanban-card-meta .date {
+    color: var(--status-delay);
+    font-weight: 600;
+  }
+  .gantt-row.overdue .gantt-name {
+    color: var(--status-delay);
+  }
+  .gantt-row.overdue .gantt-name::after {
+    content: ' ●';
+    color: var(--status-delay);
+    font-weight: 700;
+  }
+
   /* ===== 父子任务（甘特视图） ===== */
   .gantt-parent-row {
     display: grid;
@@ -1264,6 +1293,16 @@ function getTasks() {
   return TASKS_RAW.map(enrichTask);
 }
 
+// 判断任务是否"延期"（视觉提示用，不改数据）
+// 规则：今天已过结束日 && 状态不是"已完成"（已完成/延期/阻塞都保留原视觉；只针对"进行中""未开始"飘红）
+function isOverdue(task) {
+  const status = getStatus(task.id);
+  if (status === '已完成') return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return task.end < today && (status === '进行中' || status === '未开始');
+}
+
 // 为了兼容下方代码中用到 TASKS 的地方，改成 getter
 Object.defineProperty(window, 'TASKS', {
   get() { return getTasks(); }
@@ -1508,7 +1547,7 @@ function renderTable() {
 
     // 子行
     const childRows = collapsed ? '' : children.map(t => `
-      <tr data-task="${t.id}" data-parent="${stage}" style="cursor:pointer">
+      <tr data-task="${t.id}" data-parent="${stage}" class="${isOverdue(t) ? 'overdue' : ''}" style="cursor:pointer">
         <td class="child-indent cell-task">
           <span class="cell-id" style="color:var(--text-faint);margin-right:8px;font-size:11px">${t.id}</span>
           ${t.name}
@@ -1516,7 +1555,7 @@ function renderTable() {
         </td>
         <td><span class="cell-ms">${t.ms}</span></td>
         <td class="cell-date">${t.startStr}</td>
-        <td class="cell-date">${t.endStr}</td>
+        <td class="cell-date end-date">${t.endStr}</td>
         <td class="cell-week">${t.weekStr}</td>
         <td class="cell-month">${t.month}</td>
         <td class="cell-quarter">${t.q}</td>
@@ -1545,7 +1584,7 @@ function renderKanban(tasks) {
     const list = tasks.filter(t => t.stage === stage);
     const s = STAGES[stage];
     const cards = list.map(t => `
-      <div class="kanban-card" data-task="${t.id}" style="border-left-color:${s.color}">
+      <div class="kanban-card ${isOverdue(t) ? 'overdue' : ''}" data-task="${t.id}" style="border-left-color:${s.color}">
         <div class="kanban-card-head">
           <span class="kanban-card-id">${t.id} · ${t.link}</span>
           ${statusPill(t.id)}
@@ -1629,7 +1668,7 @@ function renderGantt() {
           cells += `<div class="gantt-cell"></div>`;
         }
       }
-      return `<div class="gantt-row" data-task="${t.id}" style="cursor:pointer">
+      return `<div class="gantt-row ${isOverdue(t) ? 'overdue' : ''}" data-task="${t.id}" style="cursor:pointer">
         <div class="gantt-id">${t.id}</div>
         <div class="gantt-name" title="${t.name}" style="padding-left:28px">${t.name}</div>
         ${cells}
@@ -1744,6 +1783,9 @@ function showDetail(taskId) {
       ${stagePill(t.stage)}
       ${statusPill(t.id)}
     </div>
+    ${isOverdue(t) ? `<div style="margin-top:12px;padding:8px 12px;background:var(--status-delay-bg);border-left:3px solid var(--status-delay);border-radius:4px;font-size:12px;color:var(--status-delay);font-weight:500">
+      ⚠ 已过结束日 (${t.endStr})，但状态仍是"${getStatus(t.id)}"
+    </div>` : ''}
     <div class="detail-grid">
       <span class="detail-label">开始日</span><span class="detail-value mono">${t.startStr}</span>
       <span class="detail-label">结束日</span><span class="detail-value mono">${t.endStr}</span>
@@ -2248,12 +2290,15 @@ const Cloud = (() => {
   }
 
   // ----- Gist API 封装 -----
-  async function gistGet() {
-    const token = getToken();
-    if (!token) throw new Error('未填 Token');
-    if (!state.gistId) throw new Error('未填 Gist ID');
-    const r = await fetch(`https://api.github.com/gists/${state.gistId}`, {
-      headers: { 'Authorization': `token ${token}`, 'Accept': 'application/vnd.github+json' }
+  // 允许传入 override 做"纯测试"，不依赖模块 state
+  async function gistGet(override) {
+    const gid = (override && override.gistId) || state.gistId;
+    const tok = (override && override.token) || getToken();
+    const fn = (override && override.fileName) || state.fileName;
+    if (!tok) throw new Error('未填 Token');
+    if (!gid) throw new Error('未填 Gist ID');
+    const r = await fetch(`https://api.github.com/gists/${gid}`, {
+      headers: { 'Authorization': `token ${tok}`, 'Accept': 'application/vnd.github+json' }
     });
     if (!r.ok) {
       if (r.status === 401) throw new Error('Token 无效或已过期');
@@ -2261,8 +2306,8 @@ const Cloud = (() => {
       throw new Error(`GitHub API 错误 (${r.status})`);
     }
     const g = await r.json();
-    const file = g.files[state.fileName];
-    if (!file) throw new Error(`Gist 中找不到 ${state.fileName} 文件`);
+    const file = g.files[fn];
+    if (!file) throw new Error(`Gist 中找不到 ${fn} 文件`);
     try {
       return JSON.parse(file.content);
     } catch (e) {
@@ -2379,9 +2424,9 @@ const Cloud = (() => {
     el.classList.add(cls);
     label.textContent = text;
     el.title = state.lastError
-      ? `错误：${state.lastError}`
+      ? `错误：${state.lastError}\n点击重试 · 右键打开配置`
       : state.lastSyncAt
-        ? `上次同步：${new Date(state.lastSyncAt).toLocaleString()}`
+        ? `上次同步：${new Date(state.lastSyncAt).toLocaleString()}\n点击立即同步 · 右键打开配置`
         : '点击配置云同步';
   }
 
@@ -2458,6 +2503,25 @@ const Cloud = (() => {
       </div>
 
       <div class="config-status" id="cfg-status"></div>
+
+      <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border)">
+        <div style="font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);margin-bottom:8px">本地备份 · 不依赖 Gist</div>
+        <div class="config-hint" style="margin-bottom:10px">
+          把当前所有数据（任务、状态、折叠）导出为 JSON 文件存本地，或从 JSON 文件恢复。
+          当 Token 过期、Gist 出问题、或切换到新账号时救命用。
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="btn" onclick="Cloud.downloadBackup()">
+            <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M8 2v9M4 7l4 4 4-4M2 14h12"/></svg>
+            下载备份 JSON
+          </button>
+          <button class="btn" onclick="document.getElementById('cfg-import-file').click()">
+            <svg class="btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor"><path d="M8 14V5M4 9l4-4 4 4M2 2h12"/></svg>
+            从 JSON 恢复
+          </button>
+          <input type="file" id="cfg-import-file" accept=".json,application/json" style="display:none" onchange="Cloud.uploadBackup(this.files[0])">
+        </div>
+      </div>
 
       <div class="form-actions">
         ${currentToken ? `<button class="btn btn-danger delete-left" onclick="Cloud.clearCreds()">清除凭据</button>` : ''}
@@ -2558,26 +2622,67 @@ const Cloud = (() => {
     closeConfig();
   }
 
+  // ----- 本地备份 / 恢复 -----
+  function downloadBackup() {
+    const data = packLocal();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tracker-backup_${fmtDate(new Date())}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function uploadBackup(file) {
+    if (!file) return;
+    const statusEl = document.getElementById('cfg-status');
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      // 宽松校验：至少要有 tasks 或 status 或 collapse 之一
+      if (!data || (typeof data !== 'object')
+          || (!Array.isArray(data.tasks) && !data.status && !Array.isArray(data.collapse))) {
+        throw new Error('JSON 结构不对，缺少 tasks / status / collapse');
+      }
+      const nTasks = Array.isArray(data.tasks) ? data.tasks.length : 0;
+      const nStatus = data.status ? Object.keys(data.status).length : 0;
+      if (!confirm(`即将用备份恢复本地：${nTasks} 条任务 · ${nStatus} 项状态。\n这会覆盖当前所有本地数据（不影响 Gist），继续？`)) return;
+      applyRemote(data);
+      // 恢复后标记为 dirty，由自动同步推上云端（如果已配置）
+      if (state.gistId && state.hasToken) {
+        setSyncState('dirty');
+        scheduleAutoSync();
+      }
+      if (typeof render === 'function') render();
+      if (statusEl) { statusEl.className = 'config-status ok'; statusEl.textContent = `已从备份恢复 · ${nTasks} 条任务`; }
+      // 清空文件 input 以允许再次选同一个文件
+      const input = document.getElementById('cfg-import-file');
+      if (input) input.value = '';
+    } catch (e) {
+      if (statusEl) { statusEl.className = 'config-status err'; statusEl.textContent = '恢复失败：' + e.message; }
+      else alert('恢复失败：' + e.message);
+    }
+  }
   async function manualPull() {
     const gistId = document.getElementById('cfg-gist-id').value.trim();
     const token = document.getElementById('cfg-token').value.trim();
     const fileName = document.getElementById('cfg-filename').value.trim() || DEFAULT_FILENAME;
     const statusEl = document.getElementById('cfg-status');
     if (!gistId || !token) { statusEl.className = 'config-status err'; statusEl.textContent = '请填写 Gist ID 和 Token'; return; }
-    // 临时测
-    const savedId = state.gistId, savedFn = state.fileName, savedTok = getToken();
-    state.gistId = gistId; state.fileName = fileName; setToken(token);
+    // 纯测试：用 override，完全不碰 state
+    statusEl.className = 'config-status';
+    statusEl.textContent = '正在测试…';
     try {
-      const r = await gistGet();
+      const r = await gistGet({ gistId, token, fileName });
       const n = (r.tasks || []).length;
       statusEl.className = 'config-status ok';
       statusEl.textContent = `连接成功 · 云端 ${n} 条任务 · 更新于 ${r.updatedAt ? new Date(r.updatedAt).toLocaleString() : '未知'}`;
     } catch (e) {
       statusEl.className = 'config-status err';
       statusEl.textContent = '连接失败：' + e.message;
-      // 回滚
-      state.gistId = savedId; state.fileName = savedFn; setToken(savedTok);
     }
+    // 无论成败都不改主 state、不改指示灯
   }
 
   function clickIndicator() {
@@ -2586,7 +2691,12 @@ const Cloud = (() => {
       return;
     }
     if (state.syncStatus === 'syncing') return;
-    // 已配置：点击 = 立刻手动同步
+    // error 状态：点击 = 重试拉取（检测网络是否恢复）
+    if (state.syncStatus === 'error') {
+      pull();
+      return;
+    }
+    // 已配置 + 正常状态：点击 = 立刻手动同步
     push();
   }
 
@@ -2619,6 +2729,8 @@ const Cloud = (() => {
     saveConfigFromForm,
     clearCreds,
     manualPull,
+    downloadBackup,
+    uploadBackup,
     push, pull,
     _state: state, // 调试用
   };
